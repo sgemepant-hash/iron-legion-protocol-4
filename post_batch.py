@@ -1,4 +1,3 @@
-
 import os
 import sys
 import time
@@ -9,22 +8,28 @@ BASE_URL = "https://graph.facebook.com/v27.0"
 IG_USER_ID = "17841451668197335"
 BATCH_COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 
-CAPTION = """🌸花粉の季節がやってきた！トムの新しい作戦は、まさかのワンちゃん変装⁉️
+FIXED_CAPTION = """ 🌸花粉の季節がやってきた！トムの新しい作戦は、まさかのワンちゃん変装⁉️
 
 これで花粉対策はバッチリ…と思いきや、ジェリーには全然通用しないみたい😂🐶"""
 
+FIXED_COVER_URL = (
+    "https://github.com/sgemepant-hash/reel-vault/releases/download/batch-1/IMG_20261118_153032_039.jpg"
+)
 
-def publish_reel(video_url: str) -> bool:
-    res = requests.post(
-        f"{BASE_URL}/{IG_USER_ID}/media",
-        params={
-            "media_type": "REELS",
-            "video_url": video_url,
-            "caption": CAPTION,
-            "share_to_feed": "true",
-            "access_token": ACCESS_TOKEN,
-        },
-    ).json()
+
+def publish_reel(entry: str) -> bool:
+    video_url = entry.split("|", 1)[0].strip()
+
+    params = {
+        "media_type": "REELS",
+        "video_url": video_url,
+        "caption": FIXED_CAPTION,
+        "cover_url": FIXED_COVER_URL,
+        "share_to_feed": "true",
+        "access_token": ACCESS_TOKEN,
+    }
+
+    res = requests.post(f"{BASE_URL}/{IG_USER_ID}/media", params=params).json()
     if "id" not in res:
         print(f"Container failed: {res}")
         return False
@@ -59,18 +64,18 @@ def publish_reel(video_url: str) -> bool:
 
 
 with open("queue.txt", "r", encoding="utf-8") as f:
-    urls = [line.strip() for line in f if line.strip()]
+    entries = [line.strip() for line in f if line.strip()]
 
-if not urls:
+if not entries:
     print("Queue empty — nothing to post.")
     sys.exit(0)
 
-to_post = urls[:BATCH_COUNT]
-remaining = urls[BATCH_COUNT:]
+to_post = entries[:BATCH_COUNT]
+remaining = entries[BATCH_COUNT:]
 
-for i, url in enumerate(to_post, start=1):
+for i, entry in enumerate(to_post, start=1):
     print(f"--- Posting {i}/{len(to_post)} ---")
-    if not publish_reel(url):
+    if not publish_reel(entry):
         remaining = to_post[i - 1 :] + remaining
         break
     if i < len(to_post):
