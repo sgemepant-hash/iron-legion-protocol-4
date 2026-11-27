@@ -2,13 +2,13 @@ import os
 import time
 import requests
 
-TG_TOKEN = os.environ["TG_BOT_TOKEN"]
+TG_TOKEN = os.environ["TG_BOT_TOKEN"].strip()
 ALLOWED_USER_IDS = {
     int(uid.strip())
     for uid in os.environ["TG_ALLOWED_USER_ID"].split(",")
     if uid.strip().isdigit()
 }
-VAULT_PAT = os.environ["VAULT_PAT"]
+VAULT_PAT = os.environ["VAULT_PAT"].strip()
 
 VAULT_REPO = "sgemepant-hash/reel-vault"
 RELEASE_TAG = "batch-1"
@@ -34,8 +34,8 @@ def reply_tg(chat_id: int, text: str) -> None:
             json={"chat_id": chat_id, "text": text},
             timeout=15,
         )
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"sendMessage failed: {e}")
 
 
 def get_release_info() -> tuple[int, set[str]]:
@@ -82,13 +82,15 @@ def upload_to_vault(release_id: int, filename: str, filepath: str) -> str:
     return res.json()["browser_download_url"]
 
 
+print(f"Allowed IDs loaded: {ALLOWED_USER_IDS}")
+
 offset = None
 if os.path.exists(OFFSET_FILE):
     raw = open(OFFSET_FILE, "r", encoding="utf-8").read().strip()
     if raw.isdigit():
         offset = int(raw)
 
-params = {"timeout": 5, "allowed_updates": '["message"]'}
+params = {"timeout": 5}
 if offset is not None:
     params["offset"] = offset
 
@@ -97,6 +99,7 @@ if not updates_res.get("ok"):
     raise RuntimeError(f"Telegram getUpdates failed: {updates_res}")
 
 updates = updates_res.get("result", [])
+print(f"Fetched {len(updates)} Telegram update(s) from offset={offset}")
 if not updates:
     print("No new Telegram messages.")
     raise SystemExit(0)
@@ -105,7 +108,7 @@ seen = set(load_lines(SEEN_FILE))
 queue = load_lines(QUEUE_FILE)
 release_id, existing_assets = get_release_info()
 
-added = 0
+new_urls = []
 max_update_id = offset or 0
 
 for upd in updates:
@@ -113,24 +116,30 @@ for upd in updates:
     if uid >= max_update_id:
         max_update_id = uid + 1
 
-    msg = upd.get("message") or {}
+    msg = upd.get("message") or upd.get("channel_post") or {}
     sender = msg.get("from") or {}
+    sender_id = sender.get("id")
     chat_id = (msg.get("chat") or {}).get("id")
 
-    if sender.get("id") not in ALLOWED_USER_IDS:
+    print(f"Update {uid}: sender_id={sender_id}, keys={list(msg.keys())}")
+
+    if sender_id not in ALLOWED_USER_IDS:
+        print(f"Skipping update {uid}: sender_id {sender_id} not in allowed list.")
         continue
 
-    media = msg.get("video") or msg.get("document")
+    media = msg.get("video") or msg.get("document") or msg.get("animation")
     if not media:
         continue
 
     mime = media.get("mime_type", "")
     orig_name = media.get("file_name", "")
-    if not (mime.startswith("video/") or orig_name.lower().endswith(".mp4")):
+    if not (mime.startswith("video/") or orig_name.lower().endswith(".mp4") or "video" in msg):
+        print(f"Skipping non-video media: mime={mime}, name={orig_name}")
         continue
 
     file_unique_id = media["file_unique_id"]
     if file_unique_id in seen:
+        print(f"Skipping duplicate file_unique_id={file_unique_id}")
         continue
 
     file_size = media.get("file_size", 0)
@@ -165,9 +174,8 @@ for upd in updates:
     os.remove(local_tmp)
 
     existing_assets.add(asset_name)
-    queue.append(download_url)
+    new_urls.append(download_url)
     seen.add(file_unique_id)
-    added += 1
     reply_tg(chat_id, f"✅ Queued in reel-vault:\n{asset_name}")
 
 with open(OFFSET_FILE, "w", encoding="utf-8") as f:
@@ -176,9 +184,11 @@ with open(OFFSET_FILE, "w", encoding="utf-8") as f:
 with open(SEEN_FILE, "w", encoding="utf-8") as f:
     f.write("\n".join(sorted(seen)) + "\n")
 
-if added:
+if new_urls:
+    # Put Telegram videos at the TOP of queue.txt ahead of backup links
+    queue = new_urls + queue
     with open(QUEUE_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(queue) + "\n")
-    print(f"Successfully hosted and queued {added} video(s) from Telegram.")
+    print(f"Successfully hosted and queued {len(new_urls)} video(s) at top of queue.txt.")
 else:
     print("Processed updates; 0 new videos queued.")
