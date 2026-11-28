@@ -1,16 +1,16 @@
-name: Daily 2-3-3 Reels Schedule
+name: Iron Legion Protocol
 
 on:
+  schedule:
+    - cron: '30 3 * * *'   # 9:00 AM IST
+    - cron: '30 8 * * *'   # 2:00 PM IST
+    - cron: '30 14 * * *'  # 8:00 PM IST
   workflow_dispatch:
     inputs:
-      count:
-        description: "Number of videos to post right now"
-        required: true
-        default: "2"
-  schedule:
-    - cron: "30 3 * * *"
-    - cron: "30 8 * * *"
-    - cron: "30 14 * * *"
+      batch_count:
+        description: 'Number of reels to post (0 for dry-run test)'
+        required: false
+        default: '0'
 
 permissions:
   contents: write
@@ -18,41 +18,63 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - run: pip install requests
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
 
       - name: Determine batch size
         id: batch
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "count=${{ github.event.inputs.count }}" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "30 3 * * *" ]; then
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            echo "count=${{ github.event.inputs.batch_count }}" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.schedule }}" == "30 3 * * *" ]; then
             echo "count=2" >> $GITHUB_OUTPUT
           else
             echo "count=3" >> $GITHUB_OUTPUT
           fi
 
       - name: Ingest forwarded Telegram videos into reel-vault
-        continue-on-error: true
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_ALLOWED_USER_ID: ${{ secrets.TG_ALLOWED_USER_ID }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           VAULT_PAT: ${{ secrets.VAULT_PAT }}
-        run: python tg_to_vault.py
+        run: |
+          set -o pipefail
+          python tg_to_vault.py 2>&1 | tee -a run.log
 
       - name: Run Reel publisher
         env:
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-        run: python post_batch.py ${{ steps.batch.outputs.count }}
+        run: |
+          set -o pipefail
+          python post_batch.py ${{ steps.batch.outputs.count }} 2>&1 | tee -a run.log
 
       - name: Save updated queue and state
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -f queue.txt seen.txt tg_offset.txt 2>/dev/null || git add queue.txt
+          git add queue.txt last_update_id.txt
           git diff --staged --quiet || git commit -m "Sync Telegram intake and update queue"
           git push
+
+      - name: Send Email Log & Restriction Report
+        if: always()
+        env:
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          TO_EMAIL: ${{ secrets.TO_EMAIL }}
+          JOB_STATUS: ${{ job.status }}
+        run: python health_report.py
