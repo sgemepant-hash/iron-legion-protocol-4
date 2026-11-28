@@ -1,60 +1,23 @@
 import os
 import smtplib
-import requests
 from datetime import datetime, timezone, timedelta
 from email.mime.text import MIMEText
 
-IG_TOKEN = os.environ["IG_ACCESS_TOKEN"]
-IG_USER_ID = os.environ.get("IG_USER_ID", "").strip()
-ALERT_EMAIL = os.environ["ALERT_EMAIL"]
-GMAIL_PASS = os.environ["GMAIL_APP_PASSWORD"]
-TO_EMAIL = os.environ.get("TO_EMAIL", ALERT_EMAIL)
-JOB_STATUS = os.environ.get("JOB_STATUS", "unknown")
+ALERT_EMAIL = os.environ["ALERT_EMAIL"].strip()
+GMAIL_PASS = os.environ["GMAIL_APP_PASSWORD"].strip()
+TO_EMAIL = os.environ.get("TO_EMAIL", ALERT_EMAIL).strip()
+JOB_STATUS = os.environ.get("JOB_STATUS", "unknown").strip()
 
 IST = timezone(timedelta(hours=5, minutes=30))
 now_ist = datetime.now(IST)
 timestamp_str = now_ist.strftime("%Y-%m-%d %I:%M %p IST")
 
 
-def check_instagram_health():
+def check_system_health():
     findings = []
     has_alert = False
 
-    # 1. Check Token Validity (only trigger alert on genuine token expiry/auth error 190)
-    me_res = requests.get(
-        "https://graph.instagram.com/v21.0/me",
-        params={"fields": "user_id,username", "access_token": IG_TOKEN},
-        timeout=15,
-    ).json()
-
-    if "user_id" in me_res or "id" in me_res:
-        resolved_id = me_res.get("user_id") or me_res.get("id")
-        username = me_res.get("username", "account")
-        base_url = f"https://graph.instagram.com/v21.0/{resolved_id}"
-        findings.append(f"✅ Token zinda hai (@{username}) | API ekdum makkhan!")
-
-        # Optional quota info (won't trigger false alarm if endpoint isn't supported)
-        r = requests.get(
-            f"{base_url}/content_publishing_limit",
-            params={"fields": "config,quota_usage", "access_token": IG_TOKEN},
-            timeout=15,
-        ).json()
-        if "data" in r and r["data"]:
-            usage = r["data"][0]
-            used = usage.get("quota_usage", "?")
-            total = usage.get("config", {}).get("quota_total", 50)
-            findings.append(f"📊 24h Publishing Quota: {used}/{total} used")
-    else:
-        err = me_res.get("error", {})
-        if err.get("code") == 190:
-            has_alert = True
-            findings.append(
-                f"🚨 L lag gaye bhai! IG Access Token expire ho gaya hai (Code 190): {err.get('message')}"
-            )
-        else:
-            findings.append("✅ Publishing Token Active (Graph check bypassed)")
-
-    # 2. Check Remaining Queue Depth
+    # 1. Check Remaining Queue Depth
     try:
         with open("queue.txt", "r", encoding="utf-8") as f:
             links = [
@@ -69,6 +32,19 @@ def check_instagram_health():
     except FileNotFoundError:
         has_alert = True
         findings.append("🚨 Bhai queue.txt hi gayab hai repo se, kya kar diya tune?!")
+
+    # 2. Check run.log for real publishing/ingestion errors
+    if os.path.exists("run.log"):
+        with open("run.log", "r", encoding="utf-8") as f:
+            log_content = f.read()
+
+        published_count = log_content.count("Published Media ID:")
+        if published_count > 0:
+            findings.append(f"🎬 {published_count} Reel(s) ekdum makkhan upload ho gayi hain!")
+
+        if "traceback (most recent call last)" in log_content.lower() or "error publishing" in log_content.lower():
+            has_alert = True
+            findings.append("🚨 Script ke andar asli error aaya hai, neeche log tail check kar!")
 
     return has_alert, findings
 
@@ -116,7 +92,7 @@ def send_email(subject, body):
 
 
 if __name__ == "__main__":
-    has_alert, findings = check_instagram_health()
+    has_alert, findings = check_system_health()
     log_text = get_log_summary()
     workflow_failed = JOB_STATUS != "success"
 
