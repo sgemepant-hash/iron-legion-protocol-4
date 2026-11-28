@@ -4,11 +4,11 @@ import requests
 from datetime import datetime, timezone, timedelta
 from email.mime.text import MIMEText
 
-IG_USER_ID = os.environ["IG_USER_ID"]
 IG_TOKEN = os.environ["IG_ACCESS_TOKEN"]
-ALERT_EMAIL = os.environ["ALERT_EMAIL"]          # Sender Gmail (Email A)
-GMAIL_PASS = os.environ["GMAIL_APP_PASSWORD"]    # App Password for Email A
-TO_EMAIL = os.environ.get("TO_EMAIL", ALERT_EMAIL)  # Receiver Email (Email B)
+IG_USER_ID = os.environ.get("IG_USER_ID", "").strip()
+ALERT_EMAIL = os.environ["ALERT_EMAIL"]
+GMAIL_PASS = os.environ["GMAIL_APP_PASSWORD"]
+TO_EMAIL = os.environ.get("TO_EMAIL", ALERT_EMAIL)
 JOB_STATUS = os.environ.get("JOB_STATUS", "unknown")
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -20,57 +20,73 @@ def check_instagram_health():
     findings = []
     has_alert = False
 
-    # 1. Check 24-Hour Publishing Quota & API Restriction Status
-    limit_url = f"https://graph.facebook.com/v21.0/{IG_USER_ID}/content_publishing_limit"
+    # 1. Resolve IG Account via graph.instagram.com/me (Instagram Login API)
+    me_res = requests.get(
+        "https://graph.instagram.com/v21.0/me",
+        params={"fields": "user_id,username", "access_token": IG_TOKEN},
+        timeout=15,
+    ).json()
+
+    if "user_id" in me_res or "id" in me_res:
+        resolved_id = me_res.get("user_id") or me_res.get("id")
+        username = me_res.get("username", "account")
+        base_url = f"https://graph.instagram.com/v21.0/{resolved_id}"
+        findings.append(f"✅ Token zinda hai (@{username}) | API ekdum makkhan!")
+    elif IG_USER_ID:
+        resolved_id = IG_USER_ID
+        base_url = f"https://graph.facebook.com/v21.0/{resolved_id}"
+        findings.append("✅ Using configured IG_USER_ID.")
+    else:
+        err = me_res.get("error", {})
+        has_alert = True
+        findings.append(
+            f"🚨 L lag gaye bhai! Token invalid ya expired hai (Code {err.get('code')}): {err.get('message')}"
+        )
+        return has_alert, findings
+
+    # 2. Check 24-Hour Publishing Quota & Restriction Status
     try:
         r = requests.get(
-            limit_url,
+            f"{base_url}/content_publishing_limit",
             params={"fields": "config,quota_usage", "access_token": IG_TOKEN},
             timeout=15,
-        )
-        data = r.json()
+        ).json()
 
-        if "error" in data:
-            err = data["error"]
+        if "error" in r:
+            err = r["error"]
             has_alert = True
             findings.append(
-                f"🚨 L lag gaye bhai! Meta API ne akad dikhayi (Code {err.get('code')}): {err.get('message')}"
+                f"🚨 Meta API ne akad dikhayi (Code {err.get('code')}): {err.get('message')}"
             )
         else:
-            usage = data.get("data", [{}])[0]
+            usage = r.get("data", [{}])[0]
             used = usage.get("quota_usage", "?")
             total = usage.get("config", {}).get("quota_total", 50)
-            findings.append(f"✅ API ekdum makkhan chal rahi hai | 24h Quota: {used}/{total}")
+            findings.append(f"📊 24h Publishing Quota: {used}/{total} used")
     except Exception as e:
         has_alert = True
-        findings.append(f"🚨 Meta Graph API se contact hi nahi ho paaya bc: {e}")
+        findings.append(f"🚨 Quota check karte waqt error aa gaya: {e}")
 
-    # 2. Verify Live Profile Media Access
-    media_url = f"https://graph.facebook.com/v21.0/{IG_USER_ID}/media"
+    # 3. Verify Live Profile Media Access
     try:
         m = requests.get(
-            media_url,
-            params={
-                "fields": "id,timestamp,media_product_type",
-                "limit": 3,
-                "access_token": IG_TOKEN,
-            },
+            f"{base_url}/media",
+            params={"fields": "id,timestamp", "limit": 3, "access_token": IG_TOKEN},
             timeout=15,
         ).json()
 
         if "data" in m:
-            latest_ids = [item.get("id") for item in m["data"]]
             findings.append(
-                f"🎬 Profile check pass! Latest {len(latest_ids)} reel(s) zinda hain feed pe."
+                f"🎬 Profile check pass! Latest {len(m['data'])} reel(s) zinda hain feed pe."
             )
         else:
             has_alert = True
-            findings.append("⚠️ Profile media nahi dikh raha bhai, token ya account check kar!")
+            findings.append("⚠️ Profile media nahi dikh raha bhai, token permissions check kar!")
     except Exception as e:
         has_alert = True
         findings.append(f"⚠️ Media check karte waqt bhasad hogayi: {e}")
 
-    # 3. Check Remaining Queue Depth
+    # 4. Check Remaining Queue Depth
     try:
         with open("queue.txt", "r", encoding="utf-8") as f:
             links = [
