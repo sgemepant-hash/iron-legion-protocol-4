@@ -8,9 +8,9 @@ BASE_URL = "https://graph.facebook.com/v27.0"
 IG_USER_ID = "17841451668197335"
 BATCH_COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 
-FIXED_CAPTION = """ 🌸花粉の季節がやってきた！トムの新しい作戦は、まさかのワンちゃん変装⁉️
-
-これで花粉対策はバッチリ…と思いきや、ジェリーには全然通用しないみたい😂🐶"""
+FIXED_CAPTION = """トムの華麗なピアノ演奏! でも、ジェリーが邪魔
+をして大騒動に! 🎹😂
+エピソード: ピアノ・コンサート（1947年）"""
 
 FIXED_COVER_URL = (
     "https://github.com/sgemepant-hash/reel-vault/releases/download/batch-1/IMG_20261118_153032_039.jpg"
