@@ -137,7 +137,7 @@ def delete_release_asset(video_url: str) -> None:
         print(f"[Vault Cleanup] Error: {e}")
 
 
-def prepare_edited_video(raw_url: str) -> str:
+def prepare_edited_video(raw_url: str) -> str | None:
     filename = urllib.parse.unquote(urllib.parse.urlparse(raw_url).path.split("/")[-1])
     if filename.startswith("edited_"):
         return raw_url
@@ -151,6 +151,9 @@ def prepare_edited_video(raw_url: str) -> str:
 
         print(f"Downloading queued video for FFmpeg edit: {filename}")
         with requests.get(raw_url, stream=True, timeout=60) as r:
+            if r.status_code == 404:
+                print(f"[Skip] Asset no longer exists in vault (404): {filename}")
+                return None
             r.raise_for_status()
             with open(raw_mp4, "wb") as f:
                 for chunk in r.iter_content(chunk_size=1024 * 256):
@@ -163,13 +166,14 @@ def prepare_edited_video(raw_url: str) -> str:
         edited_url = upload_edited_to_vault(edited_mp4, edited_name)
         print(f"Uploaded edited asset: {edited_name}")
 
-    delete_release_asset(raw_url)
     return edited_url
 
 
-def publish_reel(entry: str) -> bool:
+def publish_reel(entry: str) -> str:
     raw_video_url = entry.split("|", 1)[0].strip()
     video_url = prepare_edited_video(raw_video_url)
+    if video_url is None:
+        return "SKIPPED"
 
     params = {
         "media_type": "REELS",
@@ -183,7 +187,9 @@ def publish_reel(entry: str) -> bool:
     res = requests.post(f"{BASE_URL}/{IG_USER_ID}/media", params=params).json()
     if "id" not in res:
         print(f"Container failed: {res}")
-        return False
+        if video_url != raw_video_url:
+            delete_release_asset(video_url)
+        return "FAILED"
 
     container_id = res["id"]
     for _ in range(20):
@@ -196,11 +202,15 @@ def publish_reel(entry: str) -> bool:
             break
         if code == "ERROR":
             print(f"Processing failed: {status}")
-            return False
+            if video_url != raw_video_url:
+                delete_release_asset(video_url)
+            return "FAILED"
         time.sleep(10)
     else:
         print("Timed out waiting for processing.")
-        return False
+        if video_url != raw_video_url:
+            delete_release_asset(video_url)
+        return "FAILED"
 
     pub = requests.post(
         f"{BASE_URL}/{IG_USER_ID}/media_publish",
@@ -208,11 +218,15 @@ def publish_reel(entry: str) -> bool:
     ).json()
     if "id" not in pub:
         print(f"Publish failed: {pub}")
-        return False
+        if video_url != raw_video_url:
+            delete_release_asset(video_url)
+        return "FAILED"
 
     print(f"Published Media ID: {pub['id']}")
-    delete_release_asset(video_url)
-    return True
+    delete_release_asset(raw_video_url)
+    if video_url != raw_video_url:
+        delete_release_asset(video_url)
+    return "SUCCESS"
 
 
 with open("queue.txt", "r", encoding="utf-8") as f:
@@ -227,10 +241,11 @@ remaining = entries[BATCH_COUNT:]
 
 for i, entry in enumerate(to_post, start=1):
     print(f"--- Posting {i}/{len(to_post)} ---")
-    if not publish_reel(entry):
+    outcome = publish_reel(entry)
+    if outcome == "FAILED":
         remaining = to_post[i - 1 :] + remaining
         break
-    if i < len(to_post):
+    if outcome == "SUCCESS" and i < len(to_post):
         time.sleep(180)
 
 with open("queue.txt", "w", encoding="utf-8") as f:
