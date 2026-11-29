@@ -9,7 +9,7 @@ import requests
 ACCESS_TOKEN = os.environ["IG_ACCESS_TOKEN"]
 VAULT_PAT = os.getenv("VAULT_PAT")
 BASE_URL = "https://graph.facebook.com/v27.0"
-IG_USER_ID = "17841451668197335"
+IG_USER_ID = "17841410370486344"
 BATCH_COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 
 VAULT_OWNER = "sgemepant-hash"
