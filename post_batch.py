@@ -41,15 +41,16 @@ def apply_follow_overlay(input_path: str, output_path: str) -> None:
     has_audio = bool(probe.stdout.strip())
 
     filter_complex = (
-        "[0:v]scale=1134:2016:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,"
+        "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,"
+        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
         "eq=contrast=1.03:brightness=0.01:saturation=1.04,"
         "setpts=0.985*PTS[base];"
         "[1:v]crop=iw:ih*0.86:0:0,"
-        "scale=420:-1,"
-        "chromakey=0x127A2A:0.28:0.10,"
+        "scale=520:-1,"
+        "chromakey=0x127A2A:0.12:0.04,"
+        "eq=brightness=0.12:contrast=1.25,"
         "format=yuva420p[fg];"
-        "[base][fg]overlay=(W-w)/2:H-h-140:shortest=1[outv]"
+        "[base][fg]overlay=(W-w)/2:H-h-340:shortest=1[outv]"
     )
 
     cmd = [
