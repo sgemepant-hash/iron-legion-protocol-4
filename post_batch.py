@@ -1,5 +1,7 @@
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import requests
@@ -10,6 +12,11 @@ BASE_URL = "https://graph.facebook.com/v27.0"
 IG_USER_ID = "17841451668197335"
 BATCH_COUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 
+VAULT_OWNER = "sgemepant-hash"
+VAULT_REPO = "reel-vault"
+VAULT_TAG = "batch-1"
+OVERLAY_PATH = "follow_overlay.mp4"
+
 FIXED_CAPTION = """トムの華麗なピアノ演奏! でも、ジェリーが邪魔
 をして大騒動に! 🎹😂
 エピソード: ピアノ・コンサート（1947年）"""
@@ -19,12 +26,82 @@ FIXED_COVER_URL = (
 )
 
 
-def delete_release_asset(video_url: str) -> None:
-    if not VAULT_PAT:
-        print("[Vault Cleanup] VAULT_PAT not set — skipping asset deletion.")
-        return
+def apply_follow_overlay(input_path: str, output_path: str) -> None:
+    if not os.path.exists(OVERLAY_PATH):
+        raise FileNotFoundError(f"Overlay file missing: {OVERLAY_PATH}")
 
-    if "/releases/download/" not in video_url:
+    probe = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "a",
+            "-show_entries", "stream=codec_type", "-of", "csv=p=0", input_path,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    has_audio = bool(probe.stdout.strip())
+
+    filter_complex = (
+        "[0:v]scale=1134:2016:force_original_aspect_ratio=increase,"
+        "crop=1080:1920,"
+        "eq=contrast=1.03:brightness=0.01:saturation=1.04,"
+        "setpts=0.985*PTS[base];"
+        "[1:v]crop=iw:ih*0.86:0:0,"
+        "scale=420:-1,"
+        "chromakey=0x127A2A:0.28:0.10,"
+        "format=yuva420p[fg];"
+        "[base][fg]overlay=(W-w)/2:H-h-140:shortest=1[outv]"
+    )
+
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", input_path,
+        "-stream_loop", "-1", "-i", OVERLAY_PATH,
+        "-filter_complex", filter_complex,
+        "-map", "[outv]",
+    ]
+
+    if has_audio:
+        cmd += ["-map", "0:a", "-af", "atempo=1.015", "-c:a", "aac", "-b:a", "128k"]
+    else:
+        cmd += ["-an"]
+
+    cmd += [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-map_metadata", "-1",
+        output_path,
+    ]
+    subprocess.run(cmd, check=True)
+
+
+def upload_edited_to_vault(local_path: str, asset_name: str) -> str:
+    headers = {
+        "Authorization": f"Bearer {VAULT_PAT}",
+        "Accept": "application/vnd.github+json",
+    }
+    rel_url = f"https://api.github.com/repos/{VAULT_OWNER}/{VAULT_REPO}/releases/tags/{VAULT_TAG}"
+    rel_resp = requests.get(rel_url, headers=headers, timeout=20)
+    rel_resp.raise_for_status()
+    upload_url = rel_resp.json()["upload_url"].split("{")[0]
+
+    up_headers = {
+        "Authorization": f"Bearer {VAULT_PAT}",
+        "Content-Type": "video/mp4",
+        "Accept": "application/vnd.github+json",
+    }
+    with open(local_path, "rb") as f:
+        resp = requests.post(
+            upload_url,
+            headers=up_headers,
+            params={"name": asset_name},
+            data=f,
+            timeout=120,
+        )
+    resp.raise_for_status()
+    return resp.json()["browser_download_url"]
+
+
+def delete_release_asset(video_url: str) -> None:
+    if not VAULT_PAT or "/releases/download/" not in video_url:
         return
 
     try:
@@ -44,27 +121,54 @@ def delete_release_asset(video_url: str) -> None:
         rel_url = f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{urllib.parse.quote(tag)}"
         rel_resp = requests.get(rel_url, headers=headers, timeout=15)
         if rel_resp.status_code != 200:
-            print(f"[Vault Cleanup] Could not fetch release '{tag}': {rel_resp.status_code}")
             return
 
         assets = rel_resp.json().get("assets", [])
         asset_id = next((a["id"] for a in assets if a["name"] == filename), None)
         if not asset_id:
-            print(f"[Vault Cleanup] Asset '{filename}' already removed.")
             return
 
         del_url = f"https://api.github.com/repos/{owner}/{repo}/releases/assets/{asset_id}"
         del_resp = requests.delete(del_url, headers=headers, timeout=15)
         if del_resp.status_code == 204:
             print(f"[Vault Cleanup] Deleted {filename} from {repo} ({tag})")
-        else:
-            print(f"[Vault Cleanup] Delete failed ({del_resp.status_code}): {del_resp.text}")
     except Exception as e:
         print(f"[Vault Cleanup] Error: {e}")
 
 
+def prepare_edited_video(raw_url: str) -> str:
+    filename = urllib.parse.unquote(urllib.parse.urlparse(raw_url).path.split("/")[-1])
+    if filename.startswith("edited_"):
+        return raw_url
+
+    if not VAULT_PAT:
+        raise RuntimeError("VAULT_PAT is required to upload edited videos to reel-vault.")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        raw_mp4 = os.path.join(tmpdir, "raw.mp4")
+        edited_mp4 = os.path.join(tmpdir, "edited.mp4")
+
+        print(f"Downloading queued video for FFmpeg edit: {filename}")
+        with requests.get(raw_url, stream=True, timeout=60) as r:
+            r.raise_for_status()
+            with open(raw_mp4, "wb") as f:
+                for chunk in r.iter_content(chunk_size=1024 * 256):
+                    f.write(chunk)
+
+        print("Applying chroma-key Follow overlay...")
+        apply_follow_overlay(raw_mp4, edited_mp4)
+
+        edited_name = f"edited_{int(time.time())}_{filename}"
+        edited_url = upload_edited_to_vault(edited_mp4, edited_name)
+        print(f"Uploaded edited asset: {edited_name}")
+
+    delete_release_asset(raw_url)
+    return edited_url
+
+
 def publish_reel(entry: str) -> bool:
-    video_url = entry.split("|", 1)[0].strip()
+    raw_video_url = entry.split("|", 1)[0].strip()
+    video_url = prepare_edited_video(raw_video_url)
 
     params = {
         "media_type": "REELS",
