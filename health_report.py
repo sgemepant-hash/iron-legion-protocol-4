@@ -1,10 +1,11 @@
 import os
+import sys
 import smtplib
 from datetime import datetime, timezone, timedelta
 from email.mime.text import MIMEText
 
-ALERT_EMAIL = os.environ["ALERT_EMAIL"].strip()
-GMAIL_PASS = os.environ["GMAIL_APP_PASSWORD"].strip()
+ALERT_EMAIL = os.environ.get("ALERT_EMAIL", "").strip()
+GMAIL_PASS = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
 TO_EMAIL = os.environ.get("TO_EMAIL", ALERT_EMAIL).strip()
 JOB_STATUS = os.environ.get("JOB_STATUS", "unknown").strip()
 
@@ -112,6 +113,11 @@ if __name__ == "__main__":
         + f"\n{'=' * 48}\n"
         f"{log_text}\n"
     )
+
+    if not ALERT_EMAIL or not GMAIL_PASS:
+        print("Gmail secrets not configured — printing report to Actions log instead:\n")
+        print(f"Subject: {subject}\n\n{body}")
+        sys.exit(0)
 
     send_email(subject, body)
     print(f"Roast report sent from {ALERT_EMAIL} to {TO_EMAIL}.")
